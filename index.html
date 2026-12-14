@@ -5,6 +5,34 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <meta name="theme-color" content="#bfe6f7">
 <title>ドクターフィッシュ くすぐり我慢</title>
+<!-- Google アナリティクス(GA4) ここから -->
+<script>
+(function () {
+  var GA_ID = 'G-XXXXXXXX'; // ← 取得した測定IDに置き換える
+  var GAME = 'doctor-fish';      // どのゲームの記録か(game_name として送る)
+  var ready = /^G-[A-Z0-9]+$/.test(GA_ID) && GA_ID.indexOf('XXXX') < 0;
+  var debug = /[?&]ga_debug=1/.test(location.search); // URLに ?ga_debug=1 を付けると DebugView に出る
+  window.dataLayer = window.dataLayer || [];
+  window.gtag = function () { dataLayer.push(arguments); };
+  if (ready) {
+    var s = document.createElement('script');
+    s.async = true; s.src = 'https://www.googletagmanager.com/gtag/js?id=' + GA_ID;
+    document.head.appendChild(s);
+    gtag('js', new Date());
+    gtag('config', GA_ID, debug ? { debug_mode: true } : {});
+  }
+  // ゲーム内から ga4Event('game_start', {...}) のように呼ぶ。計測が失敗してもゲームは止めない
+  window.ga4Event = function (name, params) {
+    try {
+      var p = Object.assign({ game_name: GAME }, params || {});
+      if (debug) p.debug_mode = true;
+      if (debug || !ready) console.log('[GA4]', name, p);
+      if (ready) gtag('event', name, p);
+    } catch (e) {}
+  };
+})();
+</script>
+<!-- Google アナリティクス(GA4) ここまで -->
 <meta name="claude:search" content="縦画面のハイパーカジュアルゲーム。指で足を押さえるとドクターフィッシュの群れが集まって垢を食べ、離すと散る。くすぐったいメーターが振り切れる前に手を止めるのがコツの、欲張りと我慢のゲーム。水槽を横から見たデフォルメ調の絵で、足が次々に入ってくるエンドレス形式。">
 <meta name="description" content="ドクターフィッシュの群れを操って足の垢を食べる、スマホでサクッと遊べるブラウザゲーム。押さえて食べる、離して我慢。くすぐりすぎたら足が大暴れ！">
 <meta property="og:type" content="website">
@@ -388,8 +416,10 @@ function spawnFish(edge) {
   return f;
 }
 
+let playStartMs = 0; // GA4: プレイ秒数を測る
 function startGame() {
   ensureAudio(); SFX.start();
+  playStartMs = performance.now(); ga4Event('game_start');
   fishes = []; particles = []; toasts = [];
   for (let i = 0; i < CONFIG.fish.start; i++) spawnFish(true);
   score = 0; shownScore = 0; totalEaten = 0;
@@ -502,6 +532,8 @@ function showResult() {
   setState('result');
   score = Math.round(score);
   newRecord = score > best.score;
+  ga4Event('game_over', { score: score, foot: footNo, play_seconds: Math.round((performance.now() - playStartMs) / 1000) });
+  if (newRecord && best.score > 0) ga4Event('best_update', { score: score, previous_best: best.score });
   if (score > best.score || footNo > best.foot) {
     best = { score: Math.max(best.score, score), foot: Math.max(best.foot, footNo) };
     saveBest(best);
@@ -514,7 +546,7 @@ cv.addEventListener('pointerdown', e => {
   e.preventDefault();
   ensureAudio();
   if (state === 'title') { startGame(); return; }
-  if (state === 'result') { if (stateT > 0.5) startGame(); return; }
+  if (state === 'result') { if (stateT > 0.5) { ga4Event('retry'); startGame(); } return; }
   if (pointer.down) return;
   try { cv.setPointerCapture(e.pointerId); } catch (err) {}
   const p = ptr(e);
