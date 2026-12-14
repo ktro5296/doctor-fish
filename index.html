@@ -1,0 +1,1225 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#bfe6f7">
+<title>ドクターフィッシュ くすぐり我慢</title>
+<meta name="claude:search" content="縦画面のハイパーカジュアルゲーム。指で足を押さえるとドクターフィッシュの群れが集まって垢を食べ、離すと散る。くすぐったいメーターが振り切れる前に手を止めるのがコツの、欲張りと我慢のゲーム。水槽を横から見たデフォルメ調の絵で、足が次々に入ってくるエンドレス形式。">
+<meta name="description" content="ドクターフィッシュの群れを操って足の垢を食べる、スマホでサクッと遊べるブラウザゲーム。押さえて食べる、離して我慢。くすぐりすぎたら足が大暴れ！">
+<meta property="og:type" content="website">
+<meta property="og:title" content="ドクターフィッシュ くすぐり我慢">
+<meta property="og:description" content="押さえて食べる、離して我慢。くすぐりすぎたら足が大暴れ！ブラウザですぐ遊べます。">
+<meta property="og:url" content="https://ktro5296.github.io/doctor-fish/">
+<meta property="og:image" content="https://ktro5296.github.io/doctor-fish/ogp.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="ドクターフィッシュ くすぐり我慢">
+<meta name="twitter:description" content="押さえて食べる、離して我慢。くすぐりすぎたら足が大暴れ！">
+<meta name="twitter:image" content="https://ktro5296.github.io/doctor-fish/ogp.png">
+<link rel="icon" href="favicon.png">
+<link rel="apple-touch-icon" href="favicon.png">
+<style>
+html,body{margin:0;height:100%;background:#0d4f6e;overflow:hidden;overscroll-behavior:none;
+  -webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+body{display:flex;align-items:center;justify-content:center}
+canvas{display:block;touch-action:none}
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+{
+'use strict';
+
+/* =====================================================================
+ *  調整用パラメータ — バランス調整はここだけ触ればOK
+ * ===================================================================== */
+const CONFIG = {
+  fish: {
+    start: 3,          // 開始時の魚の数
+    max: 30,           // 魚の上限
+    costBase: 4,       // 最初の1匹が増えるのに必要な垢の量
+    costGrowth: 1.15,  // 1匹増えるごとに必要量が何倍になるか
+    speed: 430,        // 泳ぐ速さ(px/秒, 画面幅400px基準)
+  },
+  eat: {
+    perFish: 1.0,      // 魚1匹が1秒で食べる垢の量
+    radius: 13,        // 魚1匹が食べる範囲(足座標, 足の幅≒250)
+    forage: 40,        // 指の周りのこの範囲なら、魚が垢の残っている所へ寄っていく
+  },
+  tickle: {            // くすぐったいメーター(0〜100)
+    perFish: 3.0,      // 足に付いている魚1匹あたりの上昇量(/秒) ※部位倍率がかかる
+    decay: 30,         // 離している間の下降量(/秒)
+    decayDelay: 0.15,  // 離してから下がり始めるまでの秒数
+    warnFrom: 0.6,     // この割合を超えると縁が赤く点滅＋警告音
+    twitchFrom: 0.7,   // この割合を超えると足の指がピクピク
+  },
+  stage: {             // 足1本ごとの基本値と、本数が進むごとの変化
+    timeBase: 10,      // 1本目の制限時間(秒)
+    timeStep: 0.4,     // 1本ごとに短くなる秒数
+    timeMin: 5,        // 制限時間の下限
+    quotaBase: 7,      // 1本目のノルマ(垢の量)
+    quotaStep: 2.5,    // 1本ごとのノルマ増加
+    quotaMaxRatio: 0.75, // ノルマは足の垢総量のこの割合を超えない
+    grimeStep: 0.12,   // 1本ごとの垢の増加率
+    tickleStep: 0.08,  // 1本ごとのメーター上昇率の増加
+  },
+  score: {
+    perGrime: 10,      // 垢1あたりの基本点(部位の倍率がかかる)
+    bonusMul: 2,       // ノルマ超過分の倍率
+    clearBonus: 100,   // クリアボーナス × 本数
+  },
+  // 部位ごとの性格  density:垢が付いている確率  amount:1か所の垢の量
+  //                 tickle:メーター上昇倍率      score:得点倍率
+  zones: {
+    heel:   { density: 0.35, amount: 0.6, tickle: 0.4, score: 1   }, // かかと(安全)
+    normal: { density: 0.55, amount: 1.0, tickle: 1.0, score: 1   }, // すね・足の甲
+    arch:   { density: 0.90, amount: 1.5, tickle: 2.4, score: 2   }, // 土踏まず(危険)
+    toes:   { density: 0.95, amount: 1.6, tickle: 3.0, score: 2.5 }, // 指の間(最も危険)
+  },
+  grimeUnit: 0.35,     // 1マスの垢量の基準値
+  // コンボ演出: 指を離さず連続でツルツルにした数で段階が上がる
+  combo: {
+    window: 1.2,       // この秒数以内に次をツルツルにするとコンボ継続(指を離すと0に戻る)
+    tiers: [           // at:コンボ数  word:出る文字  color:段階の色
+      { at: 8,  word: 'ツルツル！',   color: '#5ec8ff' },
+      { at: 18, word: 'ピカピカ!!',   color: '#5ef08a' },
+      { at: 22, word: 'なにか来る…!?', color: '#ff5a5a', chance: true },
+      { at: 28, word: 'ツルピカ!!!',  color: '#ff3b3b', fever: true },
+      { at: 45, word: 'ピッカピカ!!!!', color: '#ffd23f', fever: true },
+      { at: 60, word: '伝説のツルツル', color: 'rainbow', fever: true },
+    ],
+  },
+  fever: {
+    duration: 6,       // ツルピカタイムの長さ(秒)
+    extendPerPolish: 0.12, // ツルピカタイム中にツルツルにするたび延長される秒数
+    maxTime: 12,       // 延長の上限
+    scoreMul: 2,       // ツルピカタイム中の得点倍率(1にすれば演出だけ)
+  },
+};
+
+/* =====================================================================
+ *  足の種類 — ここに追加するだけで出現するようになる
+ *  minFoot: 何本目から出るか / weight: 出やすさ
+ *  grimeMul, tickleMul, timeMul, quotaMul: 難易度への倍率
+ *  zoneMul: 部位ごとの上書き倍率 例 { toes:{ tickle:1.5 } }
+ * ===================================================================== */
+const FOOT_TYPES = [
+  { id: 'normal', name: 'ふつうの足', minFoot: 1, weight: 1,
+    skin: '#f8cdb0', shade: '#eab08e', outline: '#c98463', sole: '#ffd9c9', nail: '#fdeee8',
+    grimeMul: 1, tickleMul: 1, timeMul: 1, quotaMul: 1, zoneMul: {} },
+  // 追加例:
+  // { id:'ojisan', name:'垢だらけのおじさんの足', minFoot:3, weight:1, skin:'#e9b48f', shade:'#d39570',
+  //   outline:'#a96a48', sole:'#f3c6ad', nail:'#f6e2d2', grimeMul:1.8, tickleMul:0.8, timeMul:1, quotaMul:1.4, zoneMul:{} },
+  // { id:'binkan', name:'極度のくすぐったがり', minFoot:4, ..., tickleMul:1.7, zoneMul:{ toes:{ tickle:1.5 } } },
+];
+
+const DEBUG = /[?&]debug/.test(location.search);
+
+/* ---------- helpers ---------- */
+const rand = (a = 0, b = 1) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const easeOutCubic = t => 1 - (1 - t) ** 3;
+const easeIn = t => t * t;
+const FONT = '"Hiragino Maru Gothic ProN","Hiragino Sans","M PLUS Rounded 1c","Meiryo",system-ui,sans-serif';
+
+/* ---------- canvas / layout ---------- */
+const cv = document.getElementById('game');
+const ctx = cv.getContext('2d');
+let W = 400, H = 700, DPR = 1, u = 1, waterY = 110, sandY = 640, fs = 1, fox = 0;
+function resize() {
+  const vw = window.innerWidth, vh = window.innerHeight;
+  W = Math.min(vw, Math.round(vh * 0.62));
+  H = vh;
+  DPR = Math.min(window.devicePixelRatio || 1, 2.5);
+  cv.style.width = W + 'px'; cv.style.height = H + 'px';
+  cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+  u = W / 400;
+  waterY = 108 * u;
+  sandY = H - 52 * u;
+  fs = Math.min(W / 290, (sandY - waterY - 40 * u) / 330); // 足の表示倍率
+  fox = W / 2 - 238 * fs;
+  footBaseOY = sandY - 14 * u - 432 * fs;
+}
+window.addEventListener('resize', resize);
+
+/* ---------- foot geometry (足座標: 幅400基準, 右がつま先) ---------- */
+const FOOT_BODY = new Path2D();
+FOOT_BODY.moveTo(128, -800);
+FOOT_BODY.lineTo(128, 330);
+FOOT_BODY.quadraticCurveTo(106, 360, 110, 395);
+FOOT_BODY.quadraticCurveTo(114, 432, 162, 432);
+FOOT_BODY.bezierCurveTo(200, 432, 214, 410, 246, 412);
+FOOT_BODY.bezierCurveTo(272, 414, 286, 430, 312, 430);
+FOOT_BODY.lineTo(326, 428);
+FOOT_BODY.quadraticCurveTo(334, 400, 320, 384);
+FOOT_BODY.quadraticCurveTo(292, 362, 252, 346);
+FOOT_BODY.quadraticCurveTo(222, 333, 214, 300);
+FOOT_BODY.lineTo(212, -800);
+FOOT_BODY.closePath();
+const TOES = [ // 奥 → 手前(親指)
+  { x: 322, y: 381, rx: 11, ry: 9 },
+  { x: 331, y: 390, rx: 12, ry: 10 },
+  { x: 338, y: 401, rx: 14, ry: 11 },
+  { x: 345, y: 414, rx: 21, ry: 15 },
+];
+const toeOff = TOES.map(() => ({ dx: 0, dy: 0 }));
+const hitCtx = document.createElement('canvas').getContext('2d');
+const inBody = (x, y) => hitCtx.isPointInPath(FOOT_BODY, x, y);
+function toeAt(x, y, k = 1, useOff = true) {
+  for (let i = TOES.length - 1; i >= 0; i--) {
+    const t = TOES[i], o = useOff ? toeOff[i] : { dx: 0, dy: 0 };
+    const ex = (x - t.x - o.dx) / (t.rx * k), ey = (y - t.y - o.dy) / (t.ry * k);
+    if (ex * ex + ey * ey <= 1) return i;
+  }
+  return -1;
+}
+function zoneAt(x, y, toe) {
+  if (toe >= 0 || x > 298) return 'toes';
+  if (x < 170 && y > 345) return 'heel';
+  if (x >= 180 && y >= 392) return 'arch';
+  return 'normal';
+}
+function zoneParam(z) {
+  const base = CONFIG.zones[z], m = (footType && footType.zoneMul[z]) || {};
+  return { density: base.density * (m.density || 1), amount: base.amount * (m.amount || 1),
+           tickle: base.tickle * (m.tickle || 1), score: base.score * (m.score || 1) };
+}
+
+/* ---------- audio (Web Audio で生成) ---------- */
+let AC = null, master = null, noiseBuf = null;
+function ensureAudio() {
+  try {
+    if (!AC) {
+      AC = new (window.AudioContext || window.webkitAudioContext)();
+      const comp = AC.createDynamicsCompressor(); comp.threshold.value = -14; comp.ratio.value = 6; comp.connect(AC.destination);
+      master = AC.createGain(); master.gain.value = 0.6; master.connect(comp);
+      noiseBuf = AC.createBuffer(1, AC.sampleRate, AC.sampleRate);
+      const d = noiseBuf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    }
+    if (AC.state !== 'running') AC.resume().catch(() => {});
+  } catch (e) { AC = null; }
+}
+// スマホでは「指を置いた瞬間(pointerdown)」は音の許可に数えられず、
+// 指を離した瞬間(touchend / pointerup / click)で初めて許可される。
+// そのため、これらの操作のたびに音の再開を試み、無音を1回鳴らして確実に有効化する。
+function unlockAudio() {
+  try {
+    // iPhone: マナーモード(消音スイッチ)でもゲーム音を鳴らす (Safari 17以降)
+    if (navigator.audioSession && navigator.audioSession.type !== 'playback') navigator.audioSession.type = 'playback';
+  } catch (e) {}
+  ensureAudio();
+  if (!AC) return;
+  try {
+    const src = AC.createBufferSource();
+    src.buffer = AC.createBuffer(1, 1, 22050);
+    src.connect(AC.destination); src.start(0);
+  } catch (e) {}
+}
+['touchend', 'pointerup', 'click', 'keydown'].forEach(ev =>
+  window.addEventListener(ev, () => { if (!AC || AC.state !== 'running') unlockAudio(); }, { passive: true, capture: true }));
+// アプリ切り替えや着信から戻った時に止まったままにならないように
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && AC && AC.state !== 'running') AC.resume().catch(() => {});
+});
+function tone(f, dur, o = {}) {
+  if (!AC) return;
+  const t = AC.currentTime + (o.delay || 0);
+  const osc = AC.createOscillator(), g = AC.createGain();
+  osc.type = o.type || 'sine';
+  osc.frequency.setValueAtTime(f, t);
+  if (o.to) osc.frequency.exponentialRampToValueAtTime(o.to, t + dur);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(o.vol || 0.1, t + 0.008);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  osc.connect(g); g.connect(master); osc.start(t); osc.stop(t + dur + 0.03);
+}
+function noise(dur, o = {}) {
+  if (!AC) return;
+  const t = AC.currentTime + (o.delay || 0);
+  const src = AC.createBufferSource(), fl = AC.createBiquadFilter(), g = AC.createGain();
+  src.buffer = noiseBuf; src.loop = true;
+  fl.type = 'bandpass'; fl.Q.value = o.q || 0.8;
+  fl.frequency.setValueAtTime(o.freq || 1000, t);
+  if (o.to) fl.frequency.exponentialRampToValueAtTime(o.to, t + dur);
+  g.gain.setValueAtTime(o.vol || 0.2, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  src.connect(fl); fl.connect(g); g.connect(master); src.start(t); src.stop(t + dur + 0.03);
+}
+const SFX = {
+  nibble() { tone(rand(1100, 1900), 0.035, { type: 'triangle', vol: 0.045, to: 650 }); },
+  polish(combo) { // コンボが続くほど音階が上がる(ペンタトニック)
+    const sc = [0, 2, 4, 7, 9], st = Math.min(combo - 1, 14);
+    const f = 784 * 2 ** ((12 * Math.floor(st / 5) + sc[st % 5]) / 12);
+    tone(f, 0.11, { type: 'triangle', vol: 0.07 });
+    tone(f * 2, 0.07, { vol: 0.03, delay: 0.015 });
+  },
+  tierUp(k) { // キュイーン(上昇スイープ)
+    tone(300 + k * 80, 0.45, { type: 'sawtooth', vol: 0.06, to: 2400 + k * 300 });
+    tone(600 + k * 80, 0.45, { type: 'triangle', vol: 0.08, to: 3200 + k * 300 });
+    [0, 4, 7, 12].forEach((n, i) => tone(1047 * 2 ** ((n + k * 2) / 12), 0.25, { type: 'square', vol: 0.035, delay: 0.3 + i * 0.05 }));
+  },
+  chance() { // ドクン…ドクン
+    tone(70, 0.25, { vol: 0.4, to: 40 }); tone(70, 0.25, { vol: 0.32, to: 40, delay: 0.22 });
+    tone(1800, 0.5, { type: 'sawtooth', vol: 0.03, to: 3600, delay: 0.1 });
+  },
+  boom() { // ドーン(大きな文字が出る時)
+    tone(160, 0.7, { vol: 0.55, to: 35 });
+    noise(0.5, { vol: 0.45, freq: 400, to: 80, q: 0.5 });
+    [523, 659, 784, 1047].forEach(f => { tone(f, 0.9, { type: 'sawtooth', vol: 0.045, delay: 0.08 }); tone(f * 1.005, 0.9, { type: 'square', vol: 0.03, delay: 0.08 }); });
+  },
+  fanfare() { // ツルピカタイム開始
+    const seq = [[523, 0], [659, 0.1], [784, 0.2], [1047, 0.3], [784, 0.45], [1047, 0.55], [1319, 0.7]];
+    seq.forEach(([f, d]) => { tone(f, 0.22, { type: 'square', vol: 0.06, delay: d }); tone(f / 2, 0.22, { type: 'sawtooth', vol: 0.04, delay: d }); });
+    [1047, 1319, 1568, 2093].forEach(f => tone(f, 1.2, { type: 'triangle', vol: 0.05, delay: 0.85 }));
+  },
+  coin() { tone(1976, 0.05, { type: 'square', vol: 0.035 }); tone(2637, 0.22, { type: 'square', vol: 0.03, delay: 0.05 }); },
+  feverBeat(step) { // ツルピカタイム中のBGM(16分刻み)
+    const prog = [[262, 330, 392], [294, 349, 440], [330, 392, 494], [349, 440, 523]];
+    const ch = prog[Math.floor(step / 8) % 4];
+    tone(ch[step % 3] * 2, 0.09, { type: 'triangle', vol: 0.025 });
+    if (step % 4 === 0) { tone(ch[0] / 2, 0.18, { type: 'triangle', vol: 0.06 }); tone(90, 0.1, { vol: 0.14, to: 45 }); }
+    if (step % 8 === 4) noise(0.04, { vol: 0.04, freq: 7000, q: 1 });
+  },
+  feverEnd() { [1047, 784, 523].forEach((f, i) => tone(f, 0.2, { type: 'triangle', vol: 0.08, delay: i * 0.09 })); },
+  sparkle() { [0, 4, 7, 12, 16].forEach((n, i) => tone(1047 * 2 ** (n / 12), 0.16, { type: 'triangle', vol: 0.07, delay: i * 0.035 })); },
+  warn(k) { tone(660 + k * 520, 0.07, { type: 'square', vol: 0.045 + k * 0.03 }); },
+  fish() { tone(480, 0.13, { vol: 0.12, to: 1150 }); },
+  quota() { tone(784, 0.12, { type: 'triangle', vol: 0.16 }); tone(1175, 0.22, { type: 'triangle', vol: 0.16, delay: 0.1 }); },
+  clear() { [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.2, { type: 'triangle', vol: 0.15, delay: i * 0.08 })); },
+  splash() { noise(0.35, { vol: 0.18, freq: 1600, to: 500 }); },
+  rampage() {
+    noise(0.8, { vol: 0.55, freq: 900, to: 250, q: 0.6 });
+    tone(300, 0.55, { type: 'sawtooth', vol: 0.12, to: 70 });
+    for (let i = 0; i < 7; i++) tone(rand(250, 600), 0.09, { type: 'square', vol: 0.06, delay: 0.12 + i * 0.09, to: 140 });
+    tone(220, 0.4, { vol: 0.15, to: 900, delay: 0.75 });
+  },
+  timeout() { [392, 330, 262].forEach((f, i) => tone(f, 0.28, { type: 'triangle', vol: 0.14, delay: i * 0.2 })); },
+  start() { tone(600, 0.1, { vol: 0.12, to: 950 }); },
+};
+
+/* ---------- best record ---------- */
+function loadBest() {
+  try { return JSON.parse(localStorage.getItem('dfish_best')) || { score: 0, foot: 0 }; }
+  catch (e) { return { score: 0, foot: 0 }; }
+}
+function saveBest(b) { try { localStorage.setItem('dfish_best', JSON.stringify(b)); } catch (e) {} }
+
+/* ---------- state ---------- */
+let state = 'title', stateT = 0, now = 0;
+let fishes = [], cells = [], particles = [], toasts = [], bubbles = [];
+let footNo = 0, footType = null, footOY = -9999, footBaseOY = 0, enterFrom = 0;
+let footTime = 10, timeLeft = 10, quota = 10, footEaten = 0, quotaHit = false;
+const diff = { tickle: 1, grime: 1 };
+let score = 0, shownScore = 0, totalEaten = 0, nextFishAt = 0, fishCost = 0;
+let meter = 0, lastTickle = -9, twitch = 0, splashed = false;
+const pointer = { x: 0, y: 0, down: false, id: null };
+let wasFeeding = false, everPressed = false;
+let warnTimer = 0, nibbleTimer = 0, twinkleTimer = 0, popAccum = 0, popTimer = 0;
+let shake = 0, failReason = '', best = loadBest(), newRecord = false;
+let combo = 0, lastPolishT = -9, lastPolishSnd = -9, glossBoost = 0, wordIdx = 0;
+const CUTIN_Y = 0.3; // 大きな文字の縦位置(画面高さに対する割合)
+let fever = 0, feverStep = 0, feverBeatT = 0, flash = 0, punch = 0, cutin = null, tierIdx = -1;
+
+function setState(s) { state = s; stateT = 0; }
+const toGlobal = (lx, ly) => ({ x: fox + lx * fs, y: footOY + ly * fs });
+const toLocal = (gx, gy) => ({ x: (gx - fox) / fs, y: (gy - footOY) / fs });
+
+function pickFootType(n) {
+  const list = FOOT_TYPES.filter(t => t.minFoot <= n);
+  let r = Math.random() * list.reduce((a, t) => a + t.weight, 0);
+  for (const t of list) { if ((r -= t.weight) <= 0) return t; }
+  return list[0];
+}
+
+function buildCells() {
+  cells = [];
+  const minY = Math.max(140, (waterY + 30 * u - footBaseOY) / fs);
+  const dens = Math.min(1.6, diff.grime);
+  for (let y = minY; y <= 440; y += 9) {
+    for (let x = 100; x <= 372; x += 9) {
+      const px = x + rand(-2, 2), py = y + rand(-2, 2);
+      const toe = toeAt(px, py, 0.7, false);
+      const inside = toe >= 0 ||
+        (inBody(px, py) && inBody(px - 4, py) && inBody(px + 4, py) && inBody(px, py - 4) && inBody(px, py + 4));
+      if (!inside) continue;
+      const z = zoneAt(px, py, toe), zp = zoneParam(z);
+      if (Math.random() > Math.min(0.98, zp.density * (0.7 + 0.3 * dens))) continue;
+      const amt = CONFIG.grimeUnit * zp.amount * diff.grime * rand(0.6, 1.4);
+      cells.push({ x: px, y: py, toe, zone: z, amount: amt, max: amt, size: rand(0.8, 1.15),
+                   col: (Math.random() * 3) | 0, polishT: -1 });
+    }
+  }
+}
+
+function newFoot(n) {
+  footNo = n;
+  footType = pickFootType(n);
+  const st = CONFIG.stage;
+  diff.grime = (1 + st.grimeStep * (n - 1)) * footType.grimeMul;
+  diff.tickle = (1 + st.tickleStep * (n - 1)) * footType.tickleMul;
+  footTime = Math.max(st.timeMin, st.timeBase - st.timeStep * (n - 1)) * footType.timeMul;
+  timeLeft = footTime;
+  buildCells();
+  const total = cells.reduce((a, c) => a + c.amount, 0);
+  quota = Math.min((st.quotaBase + st.quotaStep * (n - 1)) * footType.quotaMul, total * st.quotaMaxRatio);
+  footEaten = 0; quotaHit = false; meter = 0; twitch = 0; splashed = false;
+  enterFrom = -460 * fs;
+  footOY = enterFrom;
+  setState('entering');
+  toast(`${n}本目`, '#ffffff', 34);
+  toast(footType.name, '#e8fbff', 18);
+}
+
+function spawnFish(edge) {
+  const fromLeft = Math.random() < 0.5;
+  const f = {
+    x: edge ? (fromLeft ? -20 * u : W + 20 * u) : rand(30, W - 30),
+    y: rand(waterY + 60 * u, sandY - 30 * u),
+    vx: 0, vy: 0, a: fromLeft ? 0 : Math.PI, size: rand(26, 32), wig: rand(0, 6),
+    body: `hsl(${rand(195, 215)},${rand(10, 20)}%,${rand(58, 68)}%)`, home: null, homeT: 0,
+    target: null, attached: false, flying: false, spin: 0,
+  };
+  fishes.push(f);
+  return f;
+}
+
+function startGame() {
+  ensureAudio(); SFX.start();
+  fishes = []; particles = []; toasts = [];
+  for (let i = 0; i < CONFIG.fish.start; i++) spawnFish(true);
+  score = 0; shownScore = 0; totalEaten = 0;
+  fishCost = CONFIG.fish.costBase; nextFishAt = fishCost;
+  newRecord = false; everPressed = false;
+  newFoot(1);
+}
+
+/* ---------- effects ---------- */
+function toast(text, color, size = 26, life = 1.4) { toasts.push({ text, color, size, t: 0, life }); }
+function star(x, y, sz, life = 0.55) {
+  particles.push({ kind: 'star', x, y, vx: rand(-15, 15) * u, vy: rand(-40, -15) * u, t: 0, life, sz, rot: rand(0, 3) });
+}
+function splash(x, y, n, power) {
+  for (let i = 0; i < n; i++) {
+    particles.push({ kind: 'drop', x: x + rand(-40, 40) * u, y, vx: rand(-1, 1) * power * u, vy: -rand(0.4, 1.2) * power * u,
+                     t: 0, life: rand(0.6, 1.1), sz: rand(2, 5) * u });
+  }
+}
+function pop(text, x, y, color, size = 16) { particles.push({ kind: 'text', text, x, y, vx: 0, vy: -55 * u, t: 0, life: 0.8, color, size }); }
+// 垢が1か所ツルツルになった瞬間の演出
+function polishFx(c) {
+  const p = cellGlobal(c);
+  combo = now - lastPolishT < CONFIG.combo.window ? combo + 1 : 1;
+  if (combo === 1) tierIdx = -1;
+  lastPolishT = now;
+  // 1か所ごとの演出は控えめに(星1つ + 波紋)。音は間引いて鳴らす
+  const an = rand(0, Math.PI * 2), sp = rand(30, 70) * u;
+  particles.push({ kind: 'star', x: p.x, y: p.y, vx: Math.cos(an) * sp, vy: Math.sin(an) * sp - 20 * u, t: 0, life: 0.45, sz: rand(4, 6) * u, rot: rand(0, 3) });
+  particles.push({ kind: 'ring', x: p.x, y: p.y, vx: 0, vy: 0, t: 0, life: 0.3, sz: 12 * u });
+  if (now - lastPolishSnd > 0.11) { fever > 0 ? SFX.coin() : SFX.polish(combo); lastPolishSnd = now; }
+  if (fever > 0) {
+    fever = Math.min(CONFIG.fever.maxTime, fever + CONFIG.fever.extendPerPolish);
+    if (Math.random() < 0.35) particles.push({ kind: 'coin', x: p.x, y: p.y, vx: rand(-60, 60) * u, vy: -rand(160, 260) * u, t: 0, life: 0.8, sz: rand(4, 6) * u, rot: rand(0, 6) });
+  }
+  // 段階アップ
+  const tiers = CONFIG.combo.tiers;
+  while (tierIdx + 1 < tiers.length && combo >= tiers[tierIdx + 1].at) {
+    tierIdx++;
+    tierUpFx(tiers[tierIdx], tierIdx);
+  }
+}
+function burst(x, y, n, spd, size, life = 0.7) {
+  for (let i = 0; i < n; i++) {
+    const an = i / n * Math.PI * 2 + rand(-0.1, 0.1), sp = spd * rand(0.7, 1.2) * u;
+    particles.push({ kind: 'star', x, y, vx: Math.cos(an) * sp, vy: Math.sin(an) * sp, t: 0, life, sz: size * rand(0.8, 1.2) * u, rot: an });
+  }
+}
+function tierUpFx(t, k) {
+  glossBoost = 1;
+  if (t.chance) {                      // 前ぶれ: 一瞬暗転してドクン
+    SFX.chance();
+    cutin = { text: t.word, color: t.color, t: 0, life: 0.8, small: true };
+    return;
+  }
+  if (t.fever) {                       // 大当たり段階: ドーン + 大きな文字 + ツルピカタイム
+    const first = fever <= 0;
+    // 大きく見せるのはツルピカタイム突入の1回だけ。延長時は控えめ
+    if (first) { SFX.boom(); flash = 0.3; burst(W / 2, H * CUTIN_Y, 16, 320, 10, 0.7); }
+    else SFX.tierUp(k);
+    cutin = { text: t.word, color: t.color, t: 0, life: first ? 1.1 : 0.8, sub: first ? 'ツルピカタイム!!' : 'タイム延長!!', small: !first };
+    fever = Math.min(CONFIG.fever.maxTime, Math.max(fever, 0) + CONFIG.fever.duration);
+    if (first) { setTimeout(() => SFX.fanfare(), 350); feverStep = 0; feverBeatT = 0.6; }
+    return;
+  }
+  SFX.tierUp(k);                       // 通常段階: キュイーン + 文字だけ
+  pop(t.word, pointer.x, pointer.y - 100 * u, t.color, 26);
+  burst(pointer.x, pointer.y, 8, 180, 7, 0.5);
+}
+function endFever(sound = true) {
+  if (fever <= 0) return;
+  fever = 0;
+  if (sound) { SFX.feverEnd(); toast('ツルピカタイム終了', '#ffffff', 22, 1); }
+}
+
+/* ---------- game events ---------- */
+function rampage() {
+  endFever(false);
+  setState('rampage');
+  failReason = 'くすぐりすぎて足が大暴れ！';
+  SFX.rampage(); shake = 1;
+  const c = toGlobal(230, 380);
+  for (const f of fishes) {
+    f.flying = true; f.target = null;
+    const dx = f.x - c.x || rand(-1, 1);
+    f.vx = Math.sign(dx) * rand(250, 650) * u + dx * 2;
+    f.vy = -rand(500, 1000) * u;
+    f.spin = rand(-18, 18);
+  }
+  splash(c.x, waterY + 4 * u, 40, 420);
+  toast('バタバタッ!!', '#ff5a4e', 44, 1.6);
+}
+function clearFoot() {
+  endFever(false);
+  setState('clear');
+  const b = CONFIG.score.clearBonus * footNo;
+  score += b;
+  SFX.clear();
+  toast('クリア！', '#ffe14a', 42);
+  toast(`+${b}`, '#ffffff', 22);
+}
+function timeoutFoot() {
+  endFever(false);
+  setState('timeout');
+  failReason = '時間切れ… ノルマに届かなかった';
+  SFX.timeout();
+  toast('時間切れ…', '#ffffff', 36);
+}
+function showResult() {
+  setState('result');
+  score = Math.round(score);
+  newRecord = score > best.score;
+  if (score > best.score || footNo > best.foot) {
+    best = { score: Math.max(best.score, score), foot: Math.max(best.foot, footNo) };
+    saveBest(best);
+  }
+}
+
+/* ---------- input ---------- */
+function ptr(e) { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+cv.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  ensureAudio();
+  if (state === 'title') { startGame(); return; }
+  if (state === 'result') { if (stateT > 0.5) startGame(); return; }
+  if (pointer.down) return;
+  try { cv.setPointerCapture(e.pointerId); } catch (err) {}
+  const p = ptr(e);
+  pointer.x = p.x; pointer.y = p.y; pointer.down = true; pointer.id = e.pointerId;
+});
+cv.addEventListener('pointermove', e => {
+  if (!pointer.down || e.pointerId !== pointer.id) return;
+  const p = ptr(e); pointer.x = p.x; pointer.y = p.y;
+});
+const up = e => { if (e.pointerId === pointer.id) { pointer.down = false; pointer.id = null; } };
+cv.addEventListener('pointerup', up);
+cv.addEventListener('pointercancel', up);
+cv.addEventListener('contextmenu', e => e.preventDefault());
+
+/* ---------- update ---------- */
+function update(dt) {
+  now += dt; stateT += dt;
+  shake = Math.max(0, shake - dt * 1.4);
+  flash = Math.max(0, flash - dt * 2.5);
+  punch = Math.max(0, punch - dt * 4);
+  if (cutin && (cutin.t += dt) > cutin.life) cutin = null;
+  if (fever > 0 && state === 'playing') {
+    fever -= dt;
+    feverBeatT -= dt;
+    while (feverBeatT <= 0) { SFX.feverBeat(feverStep++); feverBeatT += 0.11; }
+    if (Math.random() < dt * 3) particles.push({ kind: 'coin', x: rand(0, W), y: waterY, vx: rand(-20, 20) * u, vy: rand(60, 160) * u, t: 0, life: 2.5, sz: rand(4, 6) * u, rot: rand(0, 6), fall: true });
+    if (fever <= 0) endFever();
+  }
+
+  if (state === 'entering') {
+    const p = Math.min(1, stateT / 0.9);
+    footOY = lerp(enterFrom, footBaseOY, easeOutCubic(p));
+    if (!splashed && footOY + 432 * fs > waterY) { splashed = true; SFX.splash(); splash(W * 0.6, waterY + 2 * u, 16, 220); }
+    if (p >= 1) setState('playing');
+  } else if (state === 'playing') {
+    footOY = footBaseOY;
+    timeLeft -= dt;
+    if (timeLeft <= 0) { timeLeft = 0; footEaten >= quota ? clearFoot() : timeoutFoot(); }
+  } else if (state === 'clear') {
+    footOY = footBaseOY - easeIn(Math.min(1, stateT / 1.1)) * (footBaseOY + 480 * fs);
+    if (stateT > 1.4) newFoot(footNo + 1);
+  } else if (state === 'timeout') {
+    footOY = footBaseOY - easeIn(Math.min(1, Math.max(0, stateT - 0.5) / 1.3)) * (footBaseOY + 480 * fs);
+    if (stateT > 2.0) showResult();
+  } else if (state === 'rampage') {
+    if (stateT > 0.9) footOY = footBaseOY - easeIn(Math.min(1, (stateT - 0.9) / 0.6)) * (footBaseOY + 520 * fs);
+    if (stateT > 1.9) showResult();
+  }
+
+  updateFeeding(dt);
+
+  // 指ピクピク
+  const tw = clamp((meter / 100 - CONFIG.tickle.twitchFrom) / (1 - CONFIG.tickle.twitchFrom), 0, 1);
+  twitch = state === 'rampage' ? 2.2 : lerp(twitch, tw, Math.min(1, dt * 10));
+  toeOff.forEach((o, i) => {
+    const jerk = Math.sin(now * (9 + i * 2.3) + i) > 0.6 ? 1 : 0.35;
+    o.dy = Math.sin(now * (26 + i * 5) + i * 2) * twitch * 3.8 * jerk;
+    o.dx = Math.cos(now * (19 + i * 3) + i) * twitch * 1.6 * jerk;
+  });
+
+  for (const f of fishes) updateFish(f, dt);
+  if (state === 'result' || state === 'title') {
+    // 結果/タイトル中は飛んだ魚を戻す必要なし
+  }
+  fishes = fishes.filter(f => !f.flying || f.y < H + 200 * u);
+
+  for (const p of particles) {
+    p.t += dt; p.x += p.vx * dt; p.y += p.vy * dt;
+    if (p.kind === 'drop') p.vy += 1300 * u * dt;
+    if (p.kind === 'coin') { p.rot += dt * 9; if (!p.fall) p.vy += 900 * u * dt; }
+    if (p.kind === 'crumb' && p.fish) {
+      const hx = p.fish.x + Math.cos(p.fish.a) * p.fish.size * u * 0.4, hy = p.fish.y + Math.sin(p.fish.a) * p.fish.size * u * 0.4;
+      const dx = hx - p.x, dy = hy - p.y, d = Math.hypot(dx, dy);
+      p.vx += dx * 60 * dt; p.vy += dy * 60 * dt; p.vx *= 0.88; p.vy *= 0.88;
+      if (d < 4 * u) p.t = p.life;
+    }
+  }
+  particles = particles.filter(p => p.t < p.life);
+  for (const t of toasts) t.t += dt;
+  toasts = toasts.filter(t => t.t < t.life);
+
+  // 背景の泡
+  if (Math.random() < dt * 2.2) bubbles.push({ x: rand(0, W), y: sandY, r: rand(1.5, 4.5) * u, v: rand(25, 60) * u, ph: rand(0, 6) });
+  for (const b of bubbles) b.y -= b.v * dt;
+  bubbles = bubbles.filter(b => b.y > waterY);
+
+  shownScore = lerp(shownScore, score, Math.min(1, dt * 12));
+  if (Math.abs(shownScore - score) < 0.5) shownScore = score;
+}
+
+function updateFeeding(dt) {
+  const feeding = state === 'playing' && pointer.down;
+  if (feeding) everPressed = true;
+  if (wasFeeding && !feeding) {
+    // 離した: 魚が足から散る
+    for (const f of fishes) {
+      if (f.flying) continue;
+      f.target = null; f.home = null;
+      const dx = f.x - pointer.x, dy = f.y - pointer.y, d = Math.hypot(dx, dy) || 1;
+      f.vx += dx / d * 220 * u; f.vy += dy / d * 220 * u;
+    }
+  }
+  wasFeeding = feeding;
+
+  let onFoot = 0, tickleRate = 0, eatenNow = 0;
+  if (feeding) {
+    const gy = Math.max(pointer.y, waterY + 10 * u);
+    const lp = toLocal(pointer.x, gy);
+    fishes.forEach((f, i) => {
+      if (f.flying) return;
+      const r = i === 0 ? 0 : 3 + 5.4 * Math.sqrt(i);
+      const ang = i * 2.39996;
+      let tx = lp.x + Math.cos(ang) * r, ty = lp.y + Math.sin(ang) * r;
+      // 担当位置に垢が無ければ、指の近く(forage内)の一番近い垢へ寄っていく
+      const er2 = CONFIG.eat.radius ** 2, fr2 = CONFIG.eat.forage ** 2;
+      let hasHere = false, best = null, bd = 1e9;
+      for (const c of cells) {
+        if (c.amount <= 0) continue;
+        const dx = c.x - tx, dy = c.y - ty, d = dx * dx + dy * dy;
+        if (d < er2) { hasHere = true; break; }
+        const cx = c.x - lp.x, cy = c.y - lp.y;
+        if (cx * cx + cy * cy < fr2 && d < bd) { bd = d; best = c; }
+      }
+      if (!hasHere && best) { tx = best.x; ty = best.y; }
+      f.target = { lx: tx, ly: ty, cx: lp.x, cy: lp.y };
+    });
+    const R2 = CONFIG.eat.radius ** 2;
+    for (const f of fishes) {
+      if (!f.target || f.flying) { f.attached = false; continue; }
+      const g = toGlobal(f.target.lx, f.target.ly);
+      f.attached = Math.hypot(g.x - f.x, g.y - f.y) < 11 * u && g.y > waterY;
+      if (!f.attached) continue;
+      const { lx, ly } = f.target;
+      const toe = toeAt(lx, ly);
+      if (toe < 0 && !inBody(lx, ly)) continue;
+      onFoot++;
+      tickleRate += CONFIG.tickle.perFish * zoneParam(zoneAt(lx, ly, toe)).tickle;
+      // 周囲の垢を食べる
+      const near = [];
+      for (const c of cells) {
+        if (c.amount <= 0) continue;
+        const o = c.toe >= 0 ? toeOff[c.toe] : null;
+        const dx = c.x + (o ? o.dx : 0) - lx, dy = c.y + (o ? o.dy : 0) - ly;
+        if (dx * dx + dy * dy < R2) near.push(c);
+      }
+      if (!near.length) continue;
+      f.chomp = 1;
+      f.crumbT = (f.crumbT || 0) - dt;
+      if (f.crumbT <= 0) { // 垢のかけらが魚の口へ吸い込まれる
+        f.crumbT = rand(0.12, 0.2);
+        const c = near[(Math.random() * near.length) | 0], cp = cellGlobal(c);
+        particles.push({ kind: 'crumb', x: cp.x + rand(-6, 6) * u, y: cp.y + rand(-6, 6) * u, vx: rand(-60, 60) * u, vy: rand(-60, 60) * u,
+                         t: 0, life: 0.5, sz: rand(1.8, 3.2) * u, fish: f });
+      }
+      if (Math.random() < dt * 1) particles.push({ kind: 'bub', x: f.x, y: f.y, vx: rand(-10, 10) * u, vy: -rand(50, 90) * u, t: 0, life: 0.9, sz: rand(1.5, 3) * u });
+      const share = CONFIG.eat.perFish * dt / near.length;
+      for (const c of near) {
+        const take = Math.min(c.amount, share);
+        c.amount -= take; eatenNow += take;
+        addEaten(take, c);
+        if (c.amount <= 1e-4) {
+          c.amount = 0; c.polishT = now;
+          polishFx(c);
+        }
+      }
+    }
+  } else {
+    for (const f of fishes) { f.target = null; f.attached = false; }
+    combo = 0;
+  }
+  glossBoost = Math.max(0, glossBoost - dt * 1.6);
+
+  // くすぐったいメーター
+  if (onFoot > 0) {
+    meter += tickleRate * diff.tickle * dt;
+    lastTickle = now;
+  } else if (now - lastTickle > CONFIG.tickle.decayDelay) {
+    meter = Math.max(0, meter - CONFIG.tickle.decay * dt);
+  }
+  if (meter >= 100 && state === 'playing') { meter = 100; rampage(); return; }
+
+  // 音
+  if (onFoot > 0) {
+    nibbleTimer -= dt;
+    if (nibbleTimer <= 0) { SFX.nibble(); nibbleTimer = rand(0.09, 0.15) / Math.sqrt(Math.max(1, onFoot / 4)); }
+  }
+  const wk = (meter / 100 - CONFIG.tickle.warnFrom) / (1 - CONFIG.tickle.warnFrom);
+  if (wk > 0 && state === 'playing') {
+    warnTimer -= dt;
+    if (warnTimer <= 0) { SFX.warn(wk); warnTimer = 0.5 - 0.41 * wk; }
+  } else warnTimer = 0;
+
+  // 得点ポップ
+  popTimer -= dt;
+  if (popTimer <= 0 && popAccum >= 5) {
+    pop('+' + Math.round(popAccum), pointer.x + rand(-24, 24) * u, pointer.y - 38 * u, quotaHit ? '#ffe14a' : '#ffffff', 15 + Math.min(15, popAccum / 5));
+    popAccum = 0; popTimer = 0.5;
+  }
+  // ツルツルのきらめき
+  twinkleTimer -= dt;
+  if (twinkleTimer <= 0 && footOY > -300 * fs) {
+    twinkleTimer = 0.3;
+    const pol = cells.filter(c => c.amount === 0);
+    if (pol.length) { const c = pol[(Math.random() * pol.length) | 0]; const p = cellGlobal(c); star(p.x, p.y, rand(3, 5) * u, 0.5); }
+  }
+
+  // 魚が増える
+  while (totalEaten >= nextFishAt && fishes.filter(f => !f.flying).length < CONFIG.fish.max && state === 'playing') {
+    fishCost *= CONFIG.fish.costGrowth;
+    nextFishAt += fishCost;
+    const f = spawnFish(true);
+    SFX.fish();
+    pop('+1匹', f.x < 0 ? 40 * u : W - 40 * u, f.y, '#bff4ff');
+  }
+}
+
+function addEaten(amt, c) {
+  const before = footEaten;
+  footEaten += amt; totalEaten += amt;
+  const normal = Math.max(0, Math.min(amt, quota - before));
+  const bonus = amt - normal;
+  const pts = (normal + bonus * CONFIG.score.bonusMul) * CONFIG.score.perGrime * zoneParam(c.zone).score * (fever > 0 ? CONFIG.fever.scoreMul : 1);
+  score += pts; popAccum += pts;
+  if (!quotaHit && footEaten >= quota) {
+    quotaHit = true;
+    SFX.quota();
+    toast('ノルマ達成！', '#ffe14a', 30, 1.2);
+    toast('ここからはボーナス', '#ffffff', 16, 1.2);
+  }
+}
+
+function cellGlobal(c) {
+  const o = c.toe >= 0 ? toeOff[c.toe] : { dx: 0, dy: 0 };
+  return toGlobal(c.x + o.dx, c.y + o.dy);
+}
+
+function updateFish(f, dt) {
+  f.chomp = Math.max(0, (f.chomp || 0) - dt * 5);
+  f.wig += dt * (f.attached ? 30 : 10 + Math.hypot(f.vx, f.vy) / (25 * u));
+  if (f.flying) {
+    f.vy += 1500 * u * dt; f.x += f.vx * dt; f.y += f.vy * dt; f.a += f.spin * dt;
+    return;
+  }
+  let tx, ty, sp;
+  if (f.target) {
+    const g = toGlobal(f.target.lx, f.target.ly);
+    tx = g.x; ty = g.y; sp = CONFIG.fish.speed * u;
+  } else {
+    f.homeT -= dt;
+    if (!f.home || f.homeT <= 0 || Math.hypot(f.home.x - f.x, f.home.y - f.y) < 15 * u) {
+      f.home = { x: rand(20 * u, W - 20 * u), y: rand(waterY + 50 * u, sandY - 25 * u) };
+      f.homeT = rand(1.5, 4);
+    }
+    tx = f.home.x; ty = f.home.y; sp = CONFIG.fish.speed * u * 0.3;
+  }
+  const dx = tx - f.x, dy = ty - f.y, d = Math.hypot(dx, dy) || 1;
+  const s2 = sp * Math.min(1, d / (30 * u));
+  const k = Math.min(1, dt * (f.target ? 9 : 2.5));
+  f.vx += (dx / d * s2 - f.vx) * k;
+  f.vy += (dy / d * s2 - f.vy) * k;
+  f.x += f.vx * dt; f.y += f.vy * dt;
+  f.y = Math.max(f.y, waterY + 6 * u);
+  // 向き: 食べている時は群れの中心へ口を向ける
+  let want = f.a;
+  if (f.attached) {
+    const c = toGlobal(f.target.cx, f.target.cy);
+    if (Math.hypot(c.x - f.x, c.y - f.y) > 2 * u) want = Math.atan2(c.y - f.y, c.x - f.x);
+  } else if (Math.hypot(f.vx, f.vy) > 15 * u) want = Math.atan2(f.vy, f.vx);
+  let da = want - f.a;
+  while (da > Math.PI) da -= Math.PI * 2;
+  while (da < -Math.PI) da += Math.PI * 2;
+  f.a += da * Math.min(1, dt * 10);
+}
+
+/* ---------- draw ---------- */
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+function text(str, x, y, size, color, align = 'center', stroke = null) {
+  ctx.font = `800 ${size}px ${FONT}`;
+  ctx.textAlign = align; ctx.textBaseline = 'middle';
+  if (stroke) { ctx.lineWidth = size * 0.22; ctx.strokeStyle = stroke; ctx.lineJoin = 'round'; ctx.strokeText(str, x, y); }
+  ctx.fillStyle = color === 'rainbow' ? rainbowGrad(x - size * str.length * 0.5, 0, x + size * str.length * 0.5, 0, now * 500) : color;
+  ctx.fillText(str, x, y);
+}
+
+function drawBackground() {
+  let g = ctx.createLinearGradient(0, 0, 0, waterY);
+  g.addColorStop(0, '#eaf8ff'); g.addColorStop(1, '#bfe6f7');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, waterY);
+  g = ctx.createLinearGradient(0, waterY, 0, H);
+  g.addColorStop(0, '#5fcae3'); g.addColorStop(0.55, '#2394bd'); g.addColorStop(1, '#126993');
+  ctx.fillStyle = g; ctx.fillRect(0, waterY, W, H - waterY);
+  // 光の筋
+  ctx.save(); ctx.globalAlpha = 0.08; ctx.fillStyle = '#ffffff';
+  for (let i = 0; i < 4; i++) {
+    const x = W * (0.12 + i * 0.27) + Math.sin(now * 0.4 + i * 1.7) * 20 * u;
+    ctx.beginPath(); ctx.moveTo(x, waterY); ctx.lineTo(x + 34 * u, waterY);
+    ctx.lineTo(x - 50 * u, sandY); ctx.lineTo(x - 120 * u, sandY); ctx.closePath(); ctx.fill();
+  }
+  ctx.restore();
+  // 水草
+  ctx.lineCap = 'round';
+  [[18, 120, '#3fae6a'], [34, 90, '#2f9658'], [W / u - 22, 140, '#3fae6a'], [W / u - 40, 80, '#2f9658']].forEach(([x, h, c], i) => {
+    ctx.strokeStyle = c; ctx.lineWidth = 9 * u; ctx.beginPath();
+    ctx.moveTo(x * u, sandY + 6 * u);
+    for (let k = 1; k <= 6; k++) {
+      const yy = sandY - (h * k / 6) * u;
+      ctx.lineTo(x * u + Math.sin(now * 1.3 + k * 0.7 + i) * k * 2.2 * u, yy);
+    }
+    ctx.stroke();
+  });
+  // 砂
+  ctx.fillStyle = '#efd9a3';
+  ctx.beginPath(); ctx.moveTo(0, H);
+  for (let x = 0; x <= W + 10; x += 10) ctx.lineTo(x, sandY + Math.sin(x * 0.02) * 5 * u + Math.sin(x * 0.051) * 3 * u);
+  ctx.lineTo(W, H); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#d8bd80';
+  for (let i = 0; i < 28; i++) {
+    const x = ((Math.sin(i * 12.9898) * 43758.5453) % 1 + 1) % 1 * W;
+    const y = sandY + 12 * u + (((Math.sin(i * 78.233) * 12543.11) % 1 + 1) % 1) * (H - sandY - 16 * u);
+    ctx.beginPath(); ctx.ellipse(x, y, 3.5 * u, 2.2 * u, 0, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+function drawBubbles() {
+  ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.lineWidth = 1.2 * u;
+  for (const b of bubbles) {
+    ctx.beginPath(); ctx.arc(b.x + Math.sin(now * 2 + b.ph) * 4 * u, b.y, b.r, 0, Math.PI * 2); ctx.stroke();
+  }
+}
+
+const GRIME_FILM = 'rgba(176,156,124,0.30)', GRIME_SPECK = 'rgba(140,120,92,0.30)';
+function footClip() {
+  const p = new Path2D(FOOT_BODY);
+  TOES.forEach((t, i) => p.ellipse(t.x + toeOff[i].dx, t.y + toeOff[i].dy, t.rx, t.ry, -0.15, 0, Math.PI * 2));
+  return p;
+}
+function drawFoot() {
+  if (footOY < -470 * fs || !footType) return;
+  const T = footType;
+  ctx.save();
+  ctx.translate(fox, footOY);
+  ctx.scale(fs, fs);
+  if (state === 'rampage') {
+    const env = Math.max(0, 1 - Math.max(0, stateT - 0.9) * 1.2);
+    ctx.translate(Math.sin(stateT * 41) * 14 * env, Math.sin(stateT * 33) * 8 * env);
+    ctx.translate(170, 330); ctx.rotate(Math.sin(stateT * 30) * 0.28 * env); ctx.translate(-170, -330);
+  }
+  ctx.lineJoin = 'round';
+  // 本体
+  ctx.fillStyle = T.skin; ctx.fill(FOOT_BODY);
+  ctx.save(); ctx.clip(FOOT_BODY);
+  let g = ctx.createLinearGradient(128, 0, 212, 0);
+  g.addColorStop(0, 'rgba(0,0,0,0.07)'); g.addColorStop(0.45, 'rgba(255,255,255,0.12)'); g.addColorStop(1, 'rgba(0,0,0,0.06)');
+  ctx.fillStyle = g; ctx.fillRect(100, -800, 300, 1300);
+  ctx.fillStyle = T.sole; ctx.globalAlpha = 0.7;
+  ctx.beginPath(); ctx.ellipse(225, 440, 130, 26, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = 'rgba(255,255,255,0.2)';
+  ctx.beginPath(); ctx.arc(178, 320, 13, 0, Math.PI * 2); ctx.fill(); // くるぶし
+  ctx.restore();
+  ctx.strokeStyle = T.outline; ctx.lineWidth = 3; ctx.stroke(FOOT_BODY);
+  // 指
+  TOES.forEach((t, i) => {
+    const o = toeOff[i];
+    ctx.beginPath(); ctx.ellipse(t.x + o.dx, t.y + o.dy, t.rx, t.ry, -0.15, 0, Math.PI * 2);
+    ctx.fillStyle = i === TOES.length - 1 ? T.skin : T.shade; ctx.fill();
+    ctx.strokeStyle = T.outline; ctx.lineWidth = 2.5; ctx.stroke();
+    ctx.beginPath(); ctx.ellipse(t.x + o.dx + t.rx * 0.45, t.y + o.dy - t.ry * 0.35, t.rx * 0.38, t.ry * 0.32, -0.3, 0, Math.PI * 2);
+    ctx.fillStyle = T.nail; ctx.fill();
+  });
+  // 垢: くすんだ膜(まとめて1回塗る=重なっても濃くならない) + まばらな粒
+  const clip = footClip();
+  ctx.save(); ctx.clip(clip);
+  ctx.fillStyle = GRIME_FILM; ctx.beginPath();
+  for (const c of cells) {
+    if (c.amount <= 0) continue;
+    const o = c.toe >= 0 ? toeOff[c.toe] : null;
+    const x = c.x + (o ? o.dx : 0), y = c.y + (o ? o.dy : 0);
+    const r = (3.5 + 5 * Math.sqrt(c.amount / c.max)) * c.size;
+    ctx.moveTo(x + r, y); ctx.arc(x, y, r, 0, Math.PI * 2);
+  }
+  ctx.fill();
+  ctx.fillStyle = GRIME_SPECK; ctx.beginPath();
+  for (const c of cells) {
+    if (c.amount <= 0 || c.col !== 0) continue;
+    const o = c.toe >= 0 ? toeOff[c.toe] : null;
+    const r = 1.8 * Math.sqrt(c.amount / c.max);
+    const x = c.x + (o ? o.dx : 0) + 1.5, y = c.y + (o ? o.dy : 0) - 1;
+    ctx.moveTo(x + r, y); ctx.arc(x, y, r, 0, Math.PI * 2);
+  }
+  ctx.fill();
+  ctx.restore();
+  // ツルツル(食べた跡)
+  ctx.save(); ctx.clip(clip);
+  const gloss = new Path2D();
+  let any = false;
+  for (const c of cells) {
+    if (c.amount !== 0) continue;
+    any = true;
+    const o = c.toe >= 0 ? toeOff[c.toe] : null;
+    const x = c.x + (o ? o.dx : 0), y = c.y + (o ? o.dy : 0);
+    gloss.moveTo(x + 7, y); gloss.arc(x, y, 7, 0, Math.PI * 2);
+  }
+  if (any) {
+    ctx.fillStyle = `rgba(255,255,255,${0.42 + glossBoost * 0.4})`; ctx.fill(gloss);
+    const sx = ((now * 0.55) % 1.8 - 0.4) * 400;
+    g = ctx.createLinearGradient(sx - 50, 200, sx + 50, 260);
+    g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(0.5, 'rgba(255,255,255,0.75)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g; ctx.fill(gloss);
+    ctx.globalCompositeOperation = 'lighter';
+    for (const c of cells) {
+      if (c.amount !== 0 || now - c.polishT > 0.9) continue;
+      const a = 1 - (now - c.polishT) / 0.9;
+      const o = c.toe >= 0 ? toeOff[c.toe] : null;
+      ctx.fillStyle = `rgba(255,250,215,${0.8 * a})`;
+      ctx.beginPath(); ctx.arc(c.x + (o ? o.dx : 0), c.y + (o ? o.dy : 0), 8 + 6 * a, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalCompositeOperation = 'source-over';
+  }
+  ctx.restore();
+  if (DEBUG) {
+    const col = { heel: '#00f', normal: '#0a0', arch: '#f80', toes: '#f00' };
+    for (const c of cells) { ctx.fillStyle = col[c.zone]; ctx.fillRect(c.x - 1, c.y - 1, 2, 2); }
+  }
+  ctx.restore();
+}
+
+function drawWater() {
+  ctx.fillStyle = 'rgba(40,150,200,0.10)';
+  ctx.fillRect(0, waterY, W, H - waterY);
+  ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = 2.5 * u;
+  ctx.beginPath();
+  for (let x = 0; x <= W + 8; x += 8) {
+    const y = waterY + Math.sin(x * 0.03 + now * 2.2) * 2.2 * u;
+    x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+}
+
+function drawFishOne(f) {
+  const L = f.size * u;
+  let x = f.x, y = f.y;
+  if (f.attached) { x += Math.cos(f.a) * Math.sin(now * 38 + f.wig) * 1.6 * u; y += Math.sin(f.a) * Math.sin(now * 38 + f.wig) * 1.6 * u; }
+  ctx.save();
+  ctx.translate(x, y); ctx.rotate(f.a);
+  if (Math.cos(f.a) < 0) ctx.scale(1, -1);
+  if (f.chomp) { const q = Math.sin(now * 45 + f.wig) * 0.1 * f.chomp; ctx.scale(1 + q, 1 - q); }
+  const tail = Math.sin(f.wig) * 0.3;
+  ctx.fillStyle = '#6f8792';
+  ctx.beginPath(); ctx.moveTo(-L * 0.32, 0);
+  ctx.lineTo(-L * 0.62, -L * 0.24 + tail * L * 0.3); ctx.lineTo(-L * 0.58, L * 0.24 + tail * L * 0.3); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(-L * 0.12, -L * 0.15); ctx.quadraticCurveTo(0, -L * 0.32, L * 0.12, -L * 0.15); ctx.fill();
+  ctx.fillStyle = fever > 0 && !f.flying ? `hsl(${45 + Math.sin(now * 6 + f.wig) * 8},95%,60%)` : f.body;
+  ctx.beginPath(); ctx.ellipse(0, 0, L * 0.42, L * 0.19, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.35)';
+  ctx.beginPath(); ctx.ellipse(L * 0.02, L * 0.08, L * 0.28, L * 0.07, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(L * 0.24, -L * 0.04, L * 0.075, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#1d2b33'; ctx.beginPath(); ctx.arc(L * 0.26, -L * 0.04, L * 0.042, 0, Math.PI * 2); ctx.fill();
+  if (f.attached) { ctx.fillStyle = '#f08a9a'; ctx.beginPath(); ctx.arc(L * 0.41, L * 0.02, L * 0.05, 0, Math.PI * 2); ctx.fill(); }
+  ctx.restore();
+}
+
+function drawParticles() {
+  for (const p of particles) {
+    const a = 1 - p.t / p.life;
+    if (p.kind === 'star') {
+      ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = a;
+      ctx.translate(p.x, p.y); ctx.rotate(p.rot + p.t * 3);
+      const s = p.sz * (0.6 + 0.4 * Math.sin(Math.PI * Math.min(1, p.t / p.life * 1.4)));
+      ctx.fillStyle = '#fffbe0';
+      ctx.beginPath();
+      for (let i = 0; i < 8; i++) { const r = i % 2 ? s * 0.25 : s; const an = i * Math.PI / 4; ctx.lineTo(Math.cos(an) * r, Math.sin(an) * r); }
+      ctx.closePath(); ctx.fill(); ctx.restore();
+    } else if (p.kind === 'drop') {
+      ctx.fillStyle = `rgba(225,248,255,${a})`;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.sz, 0, Math.PI * 2); ctx.fill();
+    } else if (p.kind === 'text') {
+      const sc = 0.7 + 0.3 * easeOutCubic(Math.min(1, p.t / 0.12));
+      ctx.globalAlpha = a; text(p.text, p.x, p.y, (p.size || 16) * u * sc, p.color, 'center', 'rgba(10,60,90,0.8)'); ctx.globalAlpha = 1;
+    } else if (p.kind === 'ring') {
+      ctx.strokeStyle = `rgba(255,255,240,${a * 0.9})`; ctx.lineWidth = 2.5 * u * a;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.sz * (0.3 + 0.9 * (1 - a)), 0, Math.PI * 2); ctx.stroke();
+    } else if (p.kind === 'crumb') {
+      ctx.fillStyle = `rgba(190,170,135,${Math.min(1, a * 1.5)})`;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.sz, 0, Math.PI * 2); ctx.fill();
+    } else if (p.kind === 'bub') {
+      ctx.strokeStyle = `rgba(255,255,255,${a * 0.8})`; ctx.lineWidth = 1.2 * u;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.sz, 0, Math.PI * 2); ctx.stroke();
+    } else if (p.kind === 'coin') { // 金色のウロコ(回転して見える)
+      const w = Math.abs(Math.cos(p.rot)) * p.sz + 0.8 * u;
+      ctx.globalAlpha = Math.min(1, a * 2);
+      ctx.fillStyle = '#ffd23f'; ctx.beginPath(); ctx.ellipse(p.x, p.y, w, p.sz, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#fff6c0'; ctx.beginPath(); ctx.ellipse(p.x - w * 0.3, p.y - p.sz * 0.3, w * 0.35, p.sz * 0.35, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+  }
+  // コンボ数(指の上)
+  if (combo >= CONFIG.combo.tiers[0].at && state === 'playing' && pointer.down) {
+    const pul = 1 + 0.15 * Math.max(0, 1 - (now - lastPolishT) * 6);
+    const tier = CONFIG.combo.tiers[tierIdx];
+    const nextT = CONFIG.combo.tiers[tierIdx + 1];
+    const hot = nextT && (nextT.chance || nextT.fever) && combo >= nextT.at - 4; // 大きな段階の直前は震える
+    const jx = hot || (tier && tier.chance) ? Math.sin(now * 60) * 2.5 * u : 0;
+    text(`${combo}コンボ`, pointer.x + jx, pointer.y - 58 * u, (14 + Math.min(12, combo / 4)) * u * pul,
+         tier ? tier.color : '#ffffff', 'center', 'rgba(10,20,40,0.85)');
+  }
+}
+
+function bar(x, y, w, h, ratio, color) {
+  roundRect(x, y, w, h, h / 2); ctx.fillStyle = 'rgba(11,58,83,0.16)'; ctx.fill();
+  if (ratio > 0) { roundRect(x, y, Math.max(h, w * clamp(ratio, 0, 1)), h, h / 2); ctx.fillStyle = color; ctx.fill(); }
+}
+function meterColor(r) {
+  const c = r < 0.5 ? [[92, 209, 106], [255, 210, 63], r / 0.5] : [[255, 210, 63], [255, 77, 77], (r - 0.5) / 0.5];
+  const m = c[0].map((v, i) => Math.round(lerp(v, c[1][i], c[2])));
+  return `rgb(${m.join(',')})`;
+}
+function drawHUD() {
+  const pad = 12 * u, ink = '#0b3a53';
+  text(`${footNo}本目`, pad, 24 * u, 17 * u, ink, 'left');
+  text(Math.round(shownScore).toLocaleString(), W / 2, 25 * u, 24 * u, ink);
+  text(timeLeft.toFixed(1) + '秒', W - pad, 24 * u, 17 * u, timeLeft < 3 && state === 'playing' ? '#e23b3b' : ink, 'right');
+  const lx = pad, bx = pad + 64 * u, bw = W - bx - pad, bh = 13 * u;
+  // くすぐったいメーター
+  const r = meter / 100;
+  const jig = r > 0.85 ? Math.sin(now * 60) * 1.5 * u : 0;
+  text('くすぐり', lx, 52 * u, 12 * u, ink, 'left');
+  bar(bx + jig, 46 * u, bw, bh, r, meterColor(r));
+  // ノルマ
+  const qr = footEaten / quota;
+  text('ノルマ', lx, 73 * u, 12 * u, ink, 'left');
+  bar(bx, 67 * u, bw, bh, qr, quotaHit ? '#ffc83d' : '#3d9cf0');
+  text(quotaHit ? `BONUS +${Math.round((footEaten - quota) / quota * 100)}%` : `${Math.floor(clamp(qr, 0, 1) * 100)}%`,
+       bx + bw / 2, 73.5 * u, 10.5 * u, '#ffffff', 'center', 'rgba(11,58,83,0.55)');
+  // 魚の数
+  const live = fishes.filter(f => !f.flying).length;
+  drawFishOne({ x: pad + 11 * u, y: 94 * u, a: 0, size: 20, wig: now * 6, body: 'hsl(205,15%,62%)', attached: false });
+  text(`×${live}`, pad + 26 * u, 94 * u, 13 * u, ink, 'left');
+  text(footType ? footType.name : '', W - pad, 94 * u, 12 * u, ink, 'right');
+}
+
+function drawVignette() {
+  const wk = (meter / 100 - CONFIG.tickle.warnFrom) / (1 - CONFIG.tickle.warnFrom);
+  if (wk <= 0 || (state !== 'playing' && state !== 'rampage')) return;
+  const a = state === 'rampage' ? 0.5 : wk * (0.3 + 0.3 * Math.sin(now * (8 + wk * 18)));
+  const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.35, W / 2, H / 2, Math.max(W, H) * 0.72);
+  g.addColorStop(0, 'rgba(255,40,40,0)'); g.addColorStop(1, `rgba(255,40,40,${Math.max(0, a)})`);
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+}
+
+function drawToasts() {
+  if (cutin && !cutin.small) return; // 大きな文字と重ねない
+  toasts.forEach((t, i) => {
+    const pIn = Math.min(1, t.t / 0.18), a = Math.min(1, (t.life - t.t) / 0.3);
+    ctx.globalAlpha = a;
+    const sc = 0.6 + 0.4 * easeOutCubic(pIn);
+    text(t.text, W / 2, H * 0.3 + i * 40 * u, t.size * u * sc, t.color, 'center', 'rgba(8,50,75,0.85)');
+    ctx.globalAlpha = 1;
+  });
+}
+
+function drawHint() {
+  if (state !== 'playing' || everPressed || footNo !== 1) return;
+  const p = toGlobal(160, 270);
+  const k = (now * 1.2) % 1;
+  ctx.strokeStyle = `rgba(255,255,255,${1 - k})`; ctx.lineWidth = 3 * u;
+  ctx.beginPath(); ctx.arc(p.x, p.y, (14 + k * 26) * u, 0, Math.PI * 2); ctx.stroke();
+  ctx.fillStyle = 'rgba(255,255,255,0.85)';
+  ctx.beginPath(); ctx.arc(p.x, p.y, 10 * u, 0, Math.PI * 2); ctx.fill();
+}
+
+function drawTitle() {
+  ctx.fillStyle = 'rgba(8,50,75,0.25)'; ctx.fillRect(0, 0, W, H);
+  text('ドクターフィッシュ', W / 2, H * 0.3, 38 * u, '#ffffff', 'center', '#0d4f6e');
+  text('くすぐり我慢', W / 2, H * 0.3 + 44 * u, 24 * u, '#ffe14a', 'center', '#0d4f6e');
+  if (best.score > 0) text(`ベスト ${best.score.toLocaleString()}点・${best.foot}本目`, W / 2, H * 0.3 + 86 * u, 15 * u, '#e8fbff', 'center', '#0d4f6e');
+  ctx.globalAlpha = 0.6 + 0.4 * Math.sin(now * 4);
+  text('タップでスタート', W / 2, H * 0.62, 22 * u, '#ffffff', 'center', '#0d4f6e');
+  ctx.globalAlpha = 1;
+}
+
+function drawResult() {
+  ctx.fillStyle = `rgba(6,35,55,${Math.min(0.6, stateT * 2)})`; ctx.fillRect(0, 0, W, H);
+  const pw = W * 0.86, ph = 330 * u, px = (W - pw) / 2, py = H * 0.5 - ph / 2;
+  const sl = (1 - easeOutCubic(Math.min(1, stateT / 0.35))) * 40 * u;
+  roundRect(px, py + sl, pw, ph, 22 * u); ctx.fillStyle = '#ffffff'; ctx.fill();
+  const cx = W / 2, y0 = py + sl;
+  text('ゲームオーバー', cx, y0 + 40 * u, 26 * u, '#0b3a53');
+  text(failReason, cx, y0 + 74 * u, 14 * u, '#d2453b');
+  text(`${footNo}本目まで`, cx, y0 + 124 * u, 34 * u, '#1b7fa8');
+  text(`${Math.round(score).toLocaleString()} 点`, cx, y0 + 170 * u, 28 * u, '#0b3a53');
+  text(`ベスト ${best.score.toLocaleString()}点・${best.foot}本目`, cx, y0 + 210 * u, 14 * u, '#5a7a8c');
+  if (newRecord) { ctx.globalAlpha = 0.6 + 0.4 * Math.sin(now * 8); text('自己ベスト更新！', cx, y0 + 240 * u, 18 * u, '#f0a400'); ctx.globalAlpha = 1; }
+  if (stateT > 0.5) {
+    ctx.globalAlpha = 0.6 + 0.4 * Math.sin(now * 4);
+    text('タップでもう一度', cx, y0 + ph - 40 * u, 20 * u, '#0b3a53');
+    ctx.globalAlpha = 1;
+  }
+}
+
+function rainbowGrad(x0, y0, x1, y1, off = 0) {
+  const g = ctx.createLinearGradient(x0, y0, x1, y1);
+  for (let i = 0; i <= 6; i++) g.addColorStop(i / 6, `hsl(${(i * 60 + off) % 360},100%,62%)`);
+  return g;
+}
+function drawSunburst(cx, cy, R, alpha, n) {
+  ctx.save(); ctx.translate(cx, cy); ctx.rotate(now * 0.6);
+  for (let i = 0; i < n; i++) {
+    ctx.fillStyle = `hsla(${(i * 360 / n + now * 120) % 360},100%,70%,${alpha})`;
+    ctx.beginPath(); ctx.moveTo(0, 0);
+    ctx.arc(0, 0, R, (i / n) * Math.PI * 2, (i + 0.5) / n * Math.PI * 2); ctx.closePath(); ctx.fill();
+  }
+  ctx.restore();
+}
+function drawFeverFrame() {
+  const w = 4 * u;
+  ctx.lineWidth = w; ctx.strokeStyle = rainbowGrad(0, 0, W, H, now * 300);
+  ctx.strokeRect(w / 2, w / 2, W - w, H - w);
+  // ツルピカタイムの表示と残り時間
+  const bw = 200 * u, bx = W / 2 - bw / 2, by = waterY + 12 * u;
+  roundRect(bx, by, bw, 30 * u, 15 * u); ctx.fillStyle = 'rgba(20,10,40,0.7)'; ctx.fill();
+  ctx.save(); ctx.font = `900 ${17 * u}px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = rainbowGrad(bx, 0, bx + bw, 0, now * 400);
+  ctx.fillText(`ツルピカタイム ×${CONFIG.fever.scoreMul}`, W / 2, by + 15 * u); ctx.restore();
+  bar(bx + 10 * u, by + 34 * u, bw - 20 * u, 5 * u, fever / CONFIG.fever.maxTime, '#ffd23f');
+}
+function drawCutin() {
+  if (!cutin) return;
+  const c = cutin, k = c.t / c.life;
+  const inT = Math.min(1, c.t / 0.16), out = Math.min(1, (c.life - c.t) / 0.25);
+  const cy = H * CUTIN_Y, bh = 62 * u;   // 足と指を隠さないよう、画面上側の帯の中だけで見せる
+  if (!c.small) {
+    ctx.save(); ctx.beginPath(); ctx.rect(0, cy - bh, W, bh * 2); ctx.clip();
+    ctx.fillStyle = `rgba(10,0,20,${0.35 * out})`; ctx.fillRect(0, cy - bh, W, bh * 2);
+    drawSunburst(W / 2, cy, W, 0.3 * out, 16);
+    ctx.restore();
+    ctx.fillStyle = `rgba(255,255,255,${0.9 * out})`;
+    ctx.fillRect(0, cy - bh, W, 2 * u); ctx.fillRect(0, cy + bh - 2 * u, W, 2 * u);
+  }
+  const sc = (c.small ? 1 : 1.25) * (inT < 1 ? 3 - 2 * easeOutCubic(inT) : 1 + Math.sin(c.t * 30) * 0.03 * (1 - k));
+  let size = (c.small ? 34 : 50) * u;
+  ctx.font = `900 ${size}px ${FONT}`;
+  size *= Math.min(1, W * 0.86 / (ctx.measureText(c.text).width * (c.small ? 1 : 1.25))) * sc; // 画面幅に収める
+  const jx = c.small ? Math.sin(c.t * 70) * 3 * u : 0;
+  ctx.save(); ctx.globalAlpha = out;
+  ctx.font = `900 ${size}px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round'; ctx.lineWidth = size * 0.2; ctx.strokeStyle = '#1a0010'; ctx.strokeText(c.text, W / 2 + jx, cy);
+  ctx.lineWidth = size * 0.08; ctx.strokeStyle = '#ffffff'; ctx.strokeText(c.text, W / 2 + jx, cy);
+  ctx.fillStyle = c.color === 'rainbow' ? rainbowGrad(0, 0, W, 0, now * 500) : c.color;
+  ctx.fillText(c.text, W / 2 + jx, cy);
+  ctx.restore();
+  if (c.sub && c.t > 0.2) {
+    ctx.globalAlpha = out;
+    const s2 = 1 + 0.4 * Math.max(0, 1 - (c.t - 0.2) / 0.15);
+    text(c.sub, W / 2, cy + 40 * u, 26 * u * s2, 'rainbow', 'center', '#1a0010');
+    ctx.globalAlpha = 1;
+  }
+}
+
+function draw() {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.save();
+  if (shake > 0) ctx.translate(rand(-1, 1) * shake * 14 * u, rand(-1, 1) * shake * 14 * u);
+  if (punch > 0) { const z = 1 + punch * 0.045; ctx.translate(W / 2, H / 2); ctx.scale(z, z); ctx.translate(-W / 2, -H / 2); }
+  drawBackground();
+  if (fever > 0) drawSunburst(W / 2, H * 0.62, Math.max(W, H), 0.07, 12);
+  drawBubbles();
+  if (state !== 'title') drawFoot();
+  drawWater();
+  for (const f of fishes) drawFishOne(f);
+  drawParticles();
+  drawHint();
+  ctx.restore();
+  if (state !== 'title') drawHUD();
+  drawVignette();
+  if (fever > 0) drawFeverFrame();
+  drawToasts();
+  drawCutin();
+  if (flash > 0) { ctx.fillStyle = `rgba(255,255,255,${flash})`; ctx.fillRect(0, 0, W, H); }
+  if (state === 'title') drawTitle();
+  if (state === 'result') drawResult();
+}
+
+/* ---------- main loop ---------- */
+resize();
+for (let i = 0; i < 5; i++) spawnFish(false); // タイトル画面の泳ぎ魚
+let last = performance.now();
+function frame(t) {
+  const dt = Math.min(0.05, (t - last) / 1000);
+  last = t;
+  update(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// コンソールから調整できるように公開 (例: CONFIG.tickle.perFish = 4)
+window.CONFIG = CONFIG;
+window.FOOT_TYPES = FOOT_TYPES;
+window.__g = () => ({ state, meter, footNo, footEaten, quota, score, fish: fishes.length, combo });
+}
+</script>
+</body>
+</html>

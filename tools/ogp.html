@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><title>OGP / icon generator</title>
+<style>html,body{margin:0;background:#000}canvas{display:block}</style></head>
+<body><canvas id="c"></canvas>
+<script>
+// SNSカード画像(1200x630)とアイコン(512x512)を描く。?icon でアイコン。
+// 書き出し: Chrome --headless --screenshot で撮影 (README参照)
+{
+const ICON = /icon/.test(location.search);
+const W = ICON ? 512 : 1200, H = ICON ? 512 : 630;
+const cv = document.getElementById('c'); cv.width = W; cv.height = H;
+const ctx = cv.getContext('2d');
+const FONT = '"Hiragino Maru Gothic ProN","Hiragino Sans",sans-serif';
+
+const BODY = new Path2D();
+BODY.moveTo(128,-800); BODY.lineTo(128,330); BODY.quadraticCurveTo(106,360,110,395);
+BODY.quadraticCurveTo(114,432,162,432); BODY.bezierCurveTo(200,432,214,410,246,412);
+BODY.bezierCurveTo(272,414,286,430,312,430); BODY.lineTo(326,428);
+BODY.quadraticCurveTo(334,400,320,384); BODY.quadraticCurveTo(292,362,252,346);
+BODY.quadraticCurveTo(222,333,214,300); BODY.lineTo(212,-800); BODY.closePath();
+const TOES = [{x:322,y:381,rx:11,ry:9},{x:331,y:390,rx:12,ry:10},{x:338,y:401,rx:14,ry:11},{x:345,y:414,rx:21,ry:15}];
+
+function water(){
+  const g = ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,'#5fcae3'); g.addColorStop(0.6,'#2394bd'); g.addColorStop(1,'#126993');
+  ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
+  ctx.save(); ctx.globalAlpha = 0.09; ctx.fillStyle = '#fff';
+  for (let i=0;i<5;i++){ const x = W*(0.08+i*0.22); ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x+50,0); ctx.lineTo(x-90,H); ctx.lineTo(x-170,H); ctx.fill(); }
+  ctx.restore();
+}
+function star(x,y,s,a=1){
+  ctx.save(); ctx.globalAlpha=a; ctx.translate(x,y); ctx.fillStyle='#fffbe0'; ctx.beginPath();
+  for(let i=0;i<8;i++){const r=i%2?s*0.25:s, an=i*Math.PI/4; ctx.lineTo(Math.cos(an)*r,Math.sin(an)*r);} ctx.fill(); ctx.restore();
+}
+function fish(x,y,a,L,gold){
+  ctx.save(); ctx.translate(x,y); ctx.rotate(a); if(Math.cos(a)<0) ctx.scale(1,-1);
+  ctx.fillStyle = gold ? '#e8a800' : '#6f8792';
+  ctx.beginPath(); ctx.moveTo(-L*.32,0); ctx.lineTo(-L*.62,-L*.24); ctx.lineTo(-L*.58,L*.24); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(-L*.12,-L*.15); ctx.quadraticCurveTo(0,-L*.32,L*.12,-L*.15); ctx.fill();
+  ctx.fillStyle = gold ? '#ffcf3a' : '#93a9b3';
+  ctx.beginPath(); ctx.ellipse(0,0,L*.42,L*.19,0,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle='rgba(255,255,255,.4)'; ctx.beginPath(); ctx.ellipse(L*.02,L*.08,L*.28,L*.07,0,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle='#fff'; ctx.beginPath(); ctx.arc(L*.24,-L*.04,L*.075,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle='#1d2b33'; ctx.beginPath(); ctx.arc(L*.26,-L*.04,L*.042,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle='#f08a9a'; ctx.beginPath(); ctx.arc(L*.41,L*.02,L*.05,0,Math.PI*2); ctx.fill();
+  ctx.restore();
+}
+function foot(ox,oy,s){
+  ctx.save(); ctx.translate(ox,oy); ctx.scale(s,s); ctx.lineJoin='round';
+  ctx.fillStyle='#f8cdb0'; ctx.fill(BODY);
+  ctx.save(); ctx.clip(BODY);
+  // 垢の膜(右上側)と、磨いたツルツルの帯
+  let seed=3; const rnd=()=>{seed=(seed*9301+49297)%233280; return seed/233280;};
+  ctx.fillStyle='rgba(176,156,124,0.32)'; ctx.beginPath();
+  for(let y=180;y<440;y+=9) for(let x=100;x<372;x+=9){ if(x+y*0.9<560) continue; const r=6+rnd()*3; ctx.moveTo(x+r,y); ctx.arc(x,y,r,0,Math.PI*2); }
+  ctx.fill();
+  ctx.fillStyle='rgba(255,255,255,0.45)'; ctx.beginPath();
+  for(let y=180;y<440;y+=9) for(let x=100;x<372;x+=9){ const d=x+y*0.9; if(d<520||d>600) continue; ctx.moveTo(x+7,y); ctx.arc(x,y,7,0,Math.PI*2); }
+  ctx.fill();
+  ctx.fillStyle='#ffd9c9'; ctx.globalAlpha=.6; ctx.beginPath(); ctx.ellipse(225,440,130,26,0,0,Math.PI*2); ctx.fill();
+  ctx.restore();
+  ctx.strokeStyle='#c98463'; ctx.lineWidth=3; ctx.stroke(BODY);
+  TOES.forEach((t,i)=>{ ctx.beginPath(); ctx.ellipse(t.x,t.y,t.rx,t.ry,-.15,0,Math.PI*2);
+    ctx.fillStyle=i===3?'#f8cdb0':'#eab08e'; ctx.fill(); ctx.strokeStyle='#c98463'; ctx.lineWidth=2.5; ctx.stroke();
+    ctx.beginPath(); ctx.ellipse(t.x+t.rx*.45,t.y-t.ry*.35,t.rx*.38,t.ry*.32,-.3,0,Math.PI*2); ctx.fillStyle='#fdeee8'; ctx.fill(); });
+  ctx.restore();
+}
+function text(s,x,y,size,color,stroke,align='left',weight=900){
+  ctx.font=`${weight} ${size}px ${FONT}`; ctx.textAlign=align; ctx.textBaseline='middle'; ctx.lineJoin='round';
+  if(stroke){ ctx.lineWidth=size*.22; ctx.strokeStyle=stroke; ctx.strokeText(s,x,y); }
+  ctx.fillStyle=color; ctx.fillText(s,x,y);
+}
+
+if (ICON) {
+  water();
+  fish(256,280,-0.35,330,false);
+  star(380,140,40); star(140,150,24,.8); star(400,380,20,.7);
+} else {
+  water();
+  // 砂
+  ctx.fillStyle='#efd9a3'; ctx.fillRect(0,H-40,W,40);
+  // 足(左側)
+  const s=1.32, ox=-40, oy=H-40-432*s+6;
+  foot(ox,oy,s);
+  // 魚の群れ(磨いた帯の上)
+  const cx=ox+205*s, cy=oy+392*s;
+  [[0,0],[34,-18],[-30,16],[20,30],[-16,-34],[46,20],[-44,-10]].forEach(([dx,dy],i)=>{
+    const x=cx+dx, y=cy+dy; fish(x - Math.cos(Math.atan2(-dy,-dx))*22, y - Math.sin(Math.atan2(-dy,-dx))*22, i?Math.atan2(-dy,-dx):-2.6, 46, i<3);
+  });
+  [[cx-60,cy-70,18],[cx+70,cy-50,14],[cx+10,cy+70,12],[cx-90,cy+40,10],[cx+95,cy+30,9]].forEach(([x,y,r])=>star(x,y,r));
+  // 右側: タイトル
+  const tx=520;
+  text('ドクターフィッシュ',tx,170,70,'#ffffff','#0d4f6e');
+  text('くすぐり我慢',tx,262,62,'#ffe14a','#0d4f6e');
+  text('押さえて食べる。離して我慢。',tx,360,34,'#ffffff','rgba(13,79,110,0.9)','left',800);
+  // メーター
+  const bx=tx, by=420, bw=600, bh=30;
+  ctx.fillStyle='rgba(8,40,60,0.5)'; ctx.beginPath(); ctx.roundRect(bx,by,bw,bh,15); ctx.fill();
+  const g=ctx.createLinearGradient(bx,0,bx+bw,0); g.addColorStop(0,'#5cd16a'); g.addColorStop(.5,'#ffd23f'); g.addColorStop(1,'#ff4d4d');
+  ctx.fillStyle=g; ctx.beginPath(); ctx.roundRect(bx,by,bw*0.88,bh,15); ctx.fill();
+  text('くすぐったい',bx,by+62,26,'#ffffff','rgba(13,79,110,0.9)','left',800);
+  text('ブラウザですぐ遊べる',bx+bw,by+62,26,'#ffffff','rgba(13,79,110,0.9)','right',800);
+}
+document.title = 'ready';
+}
+</script></body></html>
